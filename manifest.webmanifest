@@ -1,0 +1,10 @@
+{
+  "name": "EJU 일본어 플래시카드",
+  "short_name": "EJU 카드",
+  "lang": "ko",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#244c9a",
+  "description": "EJU 일본어 어휘 학습용 플래시카드"
+}
