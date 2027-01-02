@@ -27,6 +27,15 @@ button.primary{background:var(--accent);border-color:var(--accent);color:white}b
 <main>
 <div class="stats"><div class="stat"><b id="total">0</b><span>전체 카드</span></div><div class="stat"><b id="known">0</b><span>알고 있음</span></div><div class="stat"><b id="missed">0</b><span>다시 학습</span></div><div class="stat"><b id="new">0</b><span>미학습</span></div></div>
 <div class="progress"><div id="bar"></div></div><p id="dbStatus" class="small" style="margin:-8px 0 12px">Supabase 연결 확인 중…</p>
+<section class="panel" style="margin-bottom:14px">
+<h3>학습 기록 동기화</h3>
+<p class="small" id="authStatus">로그인하면 학습 상태와 이미지 주소를 계정에 저장해 다른 기기에서도 이어서 학습할 수 있습니다.</p>
+<div class="subtools" id="authControls">
+<input id="authEmail" type="email" placeholder="이메일" autocomplete="email">
+<input id="authPassword" type="password" placeholder="비밀번호 (6자 이상)" autocomplete="current-password">
+<button class="primary" id="signIn">로그인</button><button id="signUp">계정 만들기</button><button id="signOut" hidden>로그아웃</button>
+</div>
+</section>
 <div class="toolbar">
 <button class="primary" id="reviewAll">전체 학습</button><button id="reviewMissed">오답만</button><button id="shuffle">섞기</button><button id="reset">진행 초기화</button>
 </div>
@@ -50,7 +59,7 @@ const seed = [{"id": "eju-001", "front": "調べる", "reading": "しらべる",
 const KEY='eju-flashcards-v1';
 let cards=load(), queue=[], index=0, revealed=false;
 function load(){try{const x=JSON.parse(localStorage.getItem(KEY));return Array.isArray(x)&&x.length?x:seed}catch{return seed}}
-function save(){localStorage.setItem(KEY,JSON.stringify(cards));stats();renderList()}
+function save(){localStorage.setItem(KEY,JSON.stringify(cards));stats();renderList();syncProgress()}
 function stats(){const k=cards.filter(c=>c.status==='known').length,m=cards.filter(c=>c.status==='missed').length,n=cards.length-k-m;document.getElementById('total').textContent=cards.length;document.getElementById('known').textContent=k;document.getElementById('missed').textContent=m;document.getElementById('new').textContent=n;document.getElementById('bar').style.width=(cards.length?(k/cards.length*100):0)+'%'}
 function start(mode='all'){queue=cards.filter(c=>mode==='all'||c.status===mode);index=0;render()}
 function current(){return queue[index]}
@@ -68,6 +77,41 @@ document.getElementById('export').onclick=()=>download(JSON.stringify(cards,null
 document.getElementById('exportCsv').onclick=()=>{const rows=[['front','reading','back','emoji','image_url','status'],...cards.map(c=>[c.front,c.reading,c.back,c.emoji||'',c.image_url||'',c.status||'new'])];download(rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\\n'),'eju-flashcards.csv','text/csv;charset=utf-8')};
 function download(data,name,type){const a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type}));a.href=u;a.download=name;a.click();URL.revokeObjectURL(u)}
 document.getElementById('import').onchange=async e=>{const f=e.target.files[0];if(!f)return;const t=await f.text();try{let incoming;if(f.name.endsWith('.json'))incoming=JSON.parse(t);else{const lines=t.trim().split(/\\r?\\n/),head=lines.shift().split(',').map(x=>x.replaceAll('"',''));incoming=lines.map(line=>{const vals=line.match(/("([^"]|"")*"|[^,]*)(,|$)/g).map(x=>x.replace(/,$/,'').replace(/^"|"$/g,'').replaceAll('""','"'));return Object.fromEntries(head.map((h,i)=>[h,vals[i]||'']))})}if(!Array.isArray(incoming))throw Error('JSON은 카드 배열이어야 합니다.');const map=new Map(cards.map(c=>[c.front,c]));incoming.forEach(c=>{if(c.front&&c.back)map.set(c.front,{id:c.id||'import-'+Date.now()+Math.random(),front:c.front,reading:c.reading||'',back:c.back,emoji:c.emoji||'📘',image_url:c.image_url||'',status:c.status||'new'})});cards=[...map.values()];save();start('all');alert('가져오기 완료: '+cards.length+'장')}catch(err){alert('파일을 읽지 못했습니다: '+err.message)}e.target.value=''};
+const SUPABASE_URL='https://jlgelmtximvjtzpkurww.supabase.co';
+const SUPABASE_KEY='sb_publishable_WWvWVXGMBHOCc4AITkvg0g_Ar1SwtQI';
+let supabaseClient=null, currentUser=null, syncBusy=false;
+function authMessage(message){document.getElementById('authStatus').textContent=message}
+function setAuthUI(user){currentUser=user;document.getElementById('signIn').hidden=!!user;document.getElementById('signUp').hidden=!!user;document.getElementById('signOut').hidden=!user;document.getElementById('authEmail').hidden=!!user;document.getElementById('authPassword').hidden=!!user;authMessage(user?'로그인됨: '+user.email+' · 학습 기록 동기화 사용 중':'로그인하면 학습 기록을 계정에 동기화합니다.')}
+async function syncProgress(){
+ if(!supabaseClient||!currentUser||syncBusy)return;
+ syncBusy=true;
+ try{
+  const rows=cards.map(c=>({user_id:currentUser.id,card_id:String(c.id),status:c.status||'new',image_url:c.image_url||'',updated_at:new Date().toISOString()}));
+  const {error}=await supabaseClient.from('study_progress').upsert(rows,{onConflict:'user_id,card_id'});
+  if(error)throw error;
+  authMessage('로그인됨: '+currentUser.email+' · 학습 기록 저장 완료');
+ }catch(e){authMessage('학습 기록 저장 실패: '+e.message)}finally{syncBusy=false}
+}
+async function loadProgress(user){
+ try{
+  const {data,error}=await supabaseClient.from('study_progress').select('card_id,status,image_url').eq('user_id',user.id);
+  if(error)throw error;
+  if(data&&data.length){const byId=new Map(data.map(x=>[String(x.card_id),x]));cards=cards.map(c=>{const x=byId.get(String(c.id));return x?{...c,status:x.status||'new',image_url:x.image_url||c.image_url||''}:c});localStorage.setItem(KEY,JSON.stringify(cards));}
+  start('all');renderList();
+  await syncProgress();
+ }catch(e){authMessage('로그인됐지만 기록을 불러오지 못했습니다: '+e.message)}
+}
+async function setupAuth(){
+ if(!window.supabase){authMessage('로그인 모듈을 불러오지 못했습니다. 인터넷 연결을 확인하세요.');return}
+ supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+ const {data:{session},error}=await supabaseClient.auth.getSession();
+ if(error)authMessage('로그인 상태 확인 실패: '+error.message);
+ if(session?.user){setAuthUI(session.user);await loadProgress(session.user)}else setAuthUI(null);
+ supabaseClient.auth.onAuthStateChange((_event,session)=>{if(session?.user){setAuthUI(session.user);setTimeout(()=>loadProgress(session.user),0)}else setAuthUI(null)});
+ document.getElementById('signIn').onclick=async()=>{const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||!password){authMessage('이메일과 비밀번호를 입력하세요.');return}const {error}=await supabaseClient.auth.signInWithPassword({email,password});authMessage(error?'로그인 실패: '+error.message:'로그인 처리 중…')};
+ document.getElementById('signUp').onclick=async()=>{const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||password.length<6){authMessage('이메일과 6자 이상의 비밀번호를 입력하세요.');return}const {data,error}=await supabaseClient.auth.signUp({email,password});authMessage(error?'계정 생성 실패: '+error.message:(data.session?'계정 생성 및 로그인 완료':'가입 요청 완료. 이메일 인증이 필요할 수 있습니다. 메일함을 확인하세요.'))};
+ document.getElementById('signOut').onclick=async()=>{const {error}=await supabaseClient.auth.signOut();authMessage(error?'로그아웃 실패: '+error.message:'로그아웃 완료')};
+}
 async function loadFromSupabase(){
  const status=document.getElementById('dbStatus');
  try{
@@ -82,7 +126,9 @@ async function loadFromSupabase(){
  }catch(err){status.textContent='Supabase 연결 실패 · 기본 카드 '+cards.length+'개로 실행 중입니다. ('+err.message+')';}
  start('all');renderList();
 }
-loadFromSupabase();
+const vocabReady=loadFromSupabase();
+</script><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>
+vocabReady.then(()=>setupAuth());
 </script><script>
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
   window.addEventListener("load", () => navigator.serviceWorker.register("./service-worker.js").catch(() => {}));
